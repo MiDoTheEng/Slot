@@ -420,7 +420,7 @@ private fun SubsCard() {
     // Refresh on open if the numbers are older than 30 minutes.
     LaunchedEffect(Unit) {
         val oldest = tracked.minOfOrNull { Store.subs[it.id]?.at ?: 0L } ?: 0L
-        if (Store.apiKey.isNotBlank() && System.currentTimeMillis() - oldest > 30 * 60_000) refresh()
+        if (System.currentTimeMillis() - oldest > 30 * 60_000) refresh()
     }
 
     Card(colors = CardDefaults.cardColors(CardBg), shape = RoundedCornerShape(16.dp), modifier = Modifier.padding(bottom = 12.dp)) {
@@ -463,16 +463,16 @@ private fun pinWidget(ctx: android.content.Context) {
 @Composable
 private fun ApiKeyCard() {
     var key by remember { mutableStateOf(Store.apiKey) }
-    var open by remember { mutableStateOf(Store.apiKey.isBlank() && Store.channels.any { it.handle.isNotBlank() }) }
+    var open by remember { mutableStateOf(false) }
     Card(colors = CardDefaults.cardColors(CardBg), shape = RoundedCornerShape(16.dp), modifier = Modifier.padding(top = 8.dp)) {
         Column(Modifier.padding(14.dp).fillMaxWidth()) {
             Row(Modifier.clickable { open = !open }, verticalAlignment = Alignment.CenterVertically) {
-                Text("YouTube API key", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                Text(if (Store.apiKey.isBlank()) "not set" else "saved ✓", color = if (Store.apiKey.isBlank()) Ink else Good, fontSize = 13.sp)
+                Text("YouTube API key (optional)", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                Text(if (Store.apiKey.isBlank()) "not needed" else "saved ✓", color = if (Store.apiKey.isBlank()) Muted else Good, fontSize = 13.sp)
             }
             if (open) {
                 Text(
-                    "Needed for subscriber counts. Google Cloud Console → enable \"YouTube Data API v3\" → Credentials → API key. Free.",
+                    "Counters work without it. A key just makes them more reliable: Google Cloud Console → enable \"YouTube Data API v3\" → Credentials → API key. Free.",
                     color = Muted, fontSize = 12.sp, modifier = Modifier.padding(vertical = 6.dp)
                 )
                 OutlinedTextField(key, { key = it }, singleLine = true, placeholder = { Text("AIza…") }, modifier = Modifier.fillMaxWidth())

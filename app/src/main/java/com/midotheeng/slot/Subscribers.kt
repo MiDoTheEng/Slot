@@ -43,7 +43,7 @@ object Subscribers {
     fun fetchBlocking(ctx: Context): String? {
         Store.load(ctx)
         val key = Store.apiKey
-        if (key.isBlank()) return "Add your YouTube API key first"
+        if (key.isBlank()) return fetchFromPages(ctx)
         val targets = Store.channels.filter { it.handle.isNotBlank() }
         if (targets.isEmpty()) return null
         val out = mutableMapOf<Long, Pair<Long, Boolean>>()
@@ -73,6 +73,58 @@ object Subscribers {
         }
         if (out.isNotEmpty()) {
             // Compose state is written on the main thread.
+            val latch = CountDownLatch(1)
+            Handler(Looper.getMainLooper()).post { Store.putSubs(out); latch.countDown() }
+            latch.await()
+        }
+        SubsWidget.redraw(ctx)
+        return error
+    }
+
+    /** The channel's public page, as a browser would open it. */
+    private fun pageUrl(input: String): String? {
+        val s = input.trim().substringBefore('?').trimEnd('/')
+        if (s.isEmpty()) return null
+        Regex("(UC[A-Za-z0-9_-]{22})").find(s)?.let { return "https://www.youtube.com/channel/${it.value}" }
+        val handle = if ("youtube.com/" in s || "youtu.be/" in s) Regex("/(@[^/]+)").find(s)?.groupValues?.get(1) ?: return null
+            else if (s.startsWith("@")) s else "@$s"
+        return "https://www.youtube.com/" + URLEncoder.encode(handle, "UTF-8").replace("%40", "@")
+    }
+
+    /** "12.3K subscribers" → 12300. */
+    fun parseCount(text: String): Long? {
+        val m = Regex("""([0-9][0-9.,]*)\s*([KMB])?""", RegexOption.IGNORE_CASE).find(text) ?: return null
+        val num = m.groupValues[1].replace(",", "").toDoubleOrNull() ?: return null
+        val mult = when (m.groupValues[2].uppercase()) { "K" -> 1e3; "M" -> 1e6; "B" -> 1e9; else -> 1.0 }
+        return Math.round(num * mult)
+    }
+
+    /** No API key: read the count shown on each channel's public YouTube page. */
+    private fun fetchFromPages(ctx: Context): String? {
+        val targets = Store.channels.filter { it.handle.isNotBlank() }
+        val out = mutableMapOf<Long, Pair<Long, Boolean>>()
+        var error: String? = null
+        for (c in targets) {
+            val url = pageUrl(c.handle) ?: run { error = "Couldn't read the handle for ${c.name}"; null } ?: continue
+            try {
+                val conn = URL(url).openConnection() as HttpURLConnection
+                conn.connectTimeout = 10_000; conn.readTimeout = 15_000
+                conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36")
+                conn.setRequestProperty("Accept-Language", "en-US,en;q=0.9")
+                conn.setRequestProperty("Cookie", "CONSENT=YES+1; SOCS=CAI")
+                if (conn.responseCode == 404) { error = "YouTube found no channel for ${c.name}"; conn.disconnect(); continue }
+                val html = conn.inputStream.bufferedReader().readText()
+                conn.disconnect()
+                val text = Regex(""""([0-9][0-9.,]*\s?[KMB]?) subscribers"""").find(html)?.groupValues?.get(1)
+                val n = text?.let { parseCount(it) }
+                if (n == null) { error = "Couldn't see the count for ${c.name}"; continue }
+                out[c.id] = n to false
+            } catch (e: Exception) {
+                error = "No connection"
+                break
+            }
+        }
+        if (out.isNotEmpty()) {
             val latch = CountDownLatch(1)
             Handler(Looper.getMainLooper()).post { Store.putSubs(out); latch.countDown() }
             latch.await()
