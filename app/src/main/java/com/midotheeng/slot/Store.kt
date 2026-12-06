@@ -1,0 +1,139 @@
+package com.midotheeng.slot
+
+import android.content.Context
+import android.content.SharedPreferences
+import kotlinx.coroutines.flow.MutableStateFlow
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.DayOfWeek
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
+import java.time.ZoneId
+import java.time.temporal.TemporalAdjusters
+
+data class Channel(val id: Long, val name: String, val color: Int)
+
+/** days: bit 0 = Monday … bit 6 = Sunday. */
+data class Slot(val id: Long, val channelId: Long, val days: Int, val hour: Int, val minute: Int) {
+    fun on(day: DayOfWeek) = days and (1 shl (day.value - 1)) != 0
+    val time: LocalTime get() = LocalTime.of(hour, minute)
+}
+
+/** One slot on one date. */
+data class Occurrence(val slot: Slot, val channel: Channel, val date: LocalDate) {
+    val at: LocalDateTime get() = date.atTime(slot.time)
+    val key: String get() = "${slot.id}|$date"
+}
+
+const val ALL_DAYS = 0b1111111
+
+val Palette = listOf(
+    0xFFB3261E.toInt(), 0xFF1D4ED8.toInt(), 0xFF15803D.toInt(),
+    0xFF7E22CE.toInt(), 0xFFC2410C.toInt(), 0xFF0F766E.toInt(),
+)
+
+object Store {
+    private lateinit var prefs: SharedPreferences
+
+    var channels: List<Channel> = emptyList(); private set
+    var slots: List<Slot> = emptyList(); private set
+    private var done: Set<String> = emptySet()
+
+    /** Bumped on every change so the UI redraws. */
+    val version = MutableStateFlow(0)
+
+    fun load(ctx: Context) {
+        if (::prefs.isInitialized) return
+        prefs = ctx.applicationContext.getSharedPreferences("slot", Context.MODE_PRIVATE)
+        channels = JSONArray(prefs.getString("channels", "[]")).let { a ->
+            List(a.length()) { a.getJSONObject(it).run { Channel(getLong("id"), getString("name"), getInt("color")) } }
+        }
+        slots = JSONArray(prefs.getString("slots", "[]")).let { a ->
+            List(a.length()) {
+                a.getJSONObject(it).run { Slot(getLong("id"), getLong("ch"), getInt("days"), getInt("h"), getInt("m")) }
+            }
+        }
+        done = prefs.getStringSet("done", emptySet())!!.toSet()
+    }
+
+    private fun save() {
+        val ch = JSONArray().apply {
+            channels.forEach { put(JSONObject().put("id", it.id).put("name", it.name).put("color", it.color)) }
+        }
+        val sl = JSONArray().apply {
+            slots.forEach {
+                put(JSONObject().put("id", it.id).put("ch", it.channelId).put("days", it.days).put("h", it.hour).put("m", it.minute))
+            }
+        }
+        // Keep the done list small: forget ticks older than 90 days.
+        val cutoff = LocalDate.now().minusDays(90).toString()
+        done = done.filter { it.substringAfter('|') >= cutoff }.toSet()
+        prefs.edit().putString("channels", ch.toString()).putString("slots", sl.toString())
+            .putStringSet("done", done).apply()
+        version.value++
+    }
+
+    private fun newId() = System.currentTimeMillis()
+
+    // ---- channels ----
+    fun addChannel(name: String, color: Int) { channels = channels + Channel(newId(), name.trim(), color); save() }
+    fun updateChannel(c: Channel) { channels = channels.map { if (it.id == c.id) c else it }; save() }
+    fun deleteChannel(id: Long) {
+        channels = channels.filter { it.id != id }
+        slots = slots.filter { it.channelId != id }
+        save()
+    }
+
+    // ---- slots ----
+    fun addSlot(channelId: Long, days: Int, hour: Int, minute: Int) {
+        slots = slots + Slot(newId(), channelId, days, hour, minute); save()
+    }
+    fun updateSlot(s: Slot) { slots = slots.map { if (it.id == s.id) s else it }; save() }
+    fun deleteSlot(id: Long) { slots = slots.filter { it.id != id }; save() }
+    fun slotsOf(channelId: Long) = slots.filter { it.channelId == channelId }.sortedBy { it.time }
+
+    // ---- done ----
+    fun isDone(o: Occurrence) = o.key in done
+    fun setDone(slotId: Long, date: LocalDate, value: Boolean) {
+        val k = "$slotId|$date"
+        done = if (value) done + k else done - k
+        save()
+    }
+
+    // ---- queries ----
+    fun occurrencesOn(date: LocalDate): List<Occurrence> {
+        val byId = channels.associateBy { it.id }
+        return slots.filter { it.on(date.dayOfWeek) }
+            .mapNotNull { s -> byId[s.channelId]?.let { Occurrence(s, it, date) } }
+            .sortedBy { it.slot.time }
+    }
+
+    fun weekOf(date: LocalDate): List<LocalDate> {
+        // Week runs Saturday → Friday (Arabic calendar week).
+        val start = date.with(TemporalAdjusters.previousOrSame(DayOfWeek.SATURDAY))
+        return List(7) { start.plusDays(it.toLong()) }
+    }
+
+    /** Occurrences with a time in (from, to]. */
+    fun occurrencesBetween(from: LocalDateTime, to: LocalDateTime): List<Occurrence> {
+        val out = mutableListOf<Occurrence>()
+        var d = from.toLocalDate()
+        while (!d.isAfter(to.toLocalDate())) {
+            occurrencesOn(d).filterTo(out) { it.at.isAfter(from) && !it.at.isAfter(to) }
+            d = d.plusDays(1)
+        }
+        return out
+    }
+
+    /** Epoch millis of the next slot strictly after [after], or null if there are none. */
+    fun nextAfter(after: LocalDateTime): Long? {
+        if (slots.isEmpty()) return null
+        return occurrencesBetween(after, after.plusDays(8)).minByOrNull { it.at }
+            ?.at?.atZone(ZoneId.systemDefault())?.toInstant()?.toEpochMilli()
+    }
+
+    var lastCheck: Long
+        get() = prefs.getLong("lastCheck", 0L)
+        set(v) { prefs.edit().putLong("lastCheck", v).apply() }
+}
