@@ -21,6 +21,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -35,6 +36,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.app.NotificationManagerCompat
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
+import android.widget.Toast
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -86,7 +93,7 @@ private fun App() {
             askNotif.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
     // Any change to channels/slots → move the single alarm to the new next slot.
-    LaunchedEffect(v) { Reminders.reschedule(ctx) }
+    LaunchedEffect(v) { Reminders.reschedule(ctx); SubsWidget.redraw(ctx) }
 
     Scaffold(
         containerColor = Paper,
@@ -119,6 +126,8 @@ private fun WeekScreen(v: Int, onSetup: () -> Unit) {
         Spacer(Modifier.height(12.dp))
         Text("Slot", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Ink)
         Spacer(Modifier.height(10.dp))
+
+        SubsCard()
 
         if (Store.slots.isEmpty()) {
             Empty("No posting times yet", "Add your channels and their times first.", "Set up channels", onSetup)
@@ -239,6 +248,7 @@ private fun ChannelsScreen(v: Int) {
                 Text("Channels", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Ink)
                 Text("Times use your phone's clock.", color = Muted, fontSize = 13.sp)
             }
+            item { ApiKeyCard() }
             if (Store.channels.isEmpty()) item {
                 Empty("No channels yet", "Add each YouTube channel, then the times you want to post on it.", "Add channel") { newChannel = true }
             }
@@ -292,6 +302,7 @@ private fun ChannelsScreen(v: Int) {
 @Composable
 private fun ChannelDialog(initial: Channel?, onDismiss: () -> Unit) {
     var name by remember { mutableStateOf(initial?.name ?: "") }
+    var handle by remember { mutableStateOf(initial?.handle ?: "") }
     var color by remember { mutableIntStateOf(initial?.color ?: Palette[Store.channels.size % Palette.size]) }
     var confirmDelete by remember { mutableStateOf(false) }
 
@@ -301,6 +312,12 @@ private fun ChannelDialog(initial: Channel?, onDismiss: () -> Unit) {
         text = {
             Column {
                 OutlinedTextField(name, { name = it }, label = { Text("Channel name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    handle, { handle = it }, label = { Text("YouTube @handle or link (optional)") },
+                    supportingText = { Text("For the subscriber counter") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth()
+                )
                 Spacer(Modifier.height(14.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Palette.forEach { p ->
@@ -321,8 +338,8 @@ private fun ChannelDialog(initial: Channel?, onDismiss: () -> Unit) {
         },
         confirmButton = {
             TextButton(enabled = name.isNotBlank(), onClick = {
-                if (initial == null) Store.addChannel(name, color)
-                else Store.updateChannel(initial.copy(name = name.trim(), color = color))
+                if (initial == null) Store.addChannel(name, color, handle)
+                else Store.updateChannel(initial.copy(name = name.trim(), color = color, handle = handle.trim()))
                 onDismiss()
             }) { Text("Save") }
         },
@@ -379,6 +396,90 @@ private fun SlotDialog(channel: Channel, initial: Slot?, onDismiss: () -> Unit) 
         },
         dismissButton = { TextButton(onDismiss) { Text("Cancel") } }
     )
+}
+
+// ───────────────────────── Subscribers ─────────────────────────
+
+@Composable
+private fun SubsCard() {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val tracked = Store.channels.filter { it.handle.isNotBlank() }
+    if (tracked.isEmpty()) return
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    fun refresh() {
+        if (busy) return
+        busy = true
+        scope.launch {
+            error = withContext(Dispatchers.IO) { Subscribers.fetchBlocking(ctx) }
+            busy = false
+        }
+    }
+    // Refresh on open if the numbers are older than 30 minutes.
+    LaunchedEffect(Unit) {
+        val oldest = tracked.minOfOrNull { Store.subs[it.id]?.at ?: 0L } ?: 0L
+        if (Store.apiKey.isNotBlank() && System.currentTimeMillis() - oldest > 30 * 60_000) refresh()
+    }
+
+    Card(colors = CardDefaults.cardColors(CardBg), shape = RoundedCornerShape(16.dp), modifier = Modifier.padding(bottom = 12.dp)) {
+        Column(Modifier.padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 12.dp).fillMaxWidth()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Subscribers", color = Muted, modifier = Modifier.weight(1f))
+                TextButton({ pinWidget(ctx) }) { Text("Add widget", fontSize = 13.sp) }
+                if (busy) CircularProgressIndicator(Modifier.padding(12.dp).size(20.dp), strokeWidth = 2.dp, color = Ink)
+                else IconButton({ refresh() }) { Icon(Icons.Default.Refresh, "Refresh", tint = Muted) }
+            }
+            tracked.forEach { c ->
+                val s = Store.subs[c.id]
+                Row(Modifier.padding(end = 10.dp, top = 3.dp, bottom = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Dot(c.color)
+                    Text(c.name, Modifier.padding(start = 8.dp).weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    s?.today?.takeIf { it != 0L }?.let {
+                        Text(Subscribers.delta(it) + " today", fontSize = 12.sp, color = if (it > 0) Good else Ink,
+                            modifier = Modifier.padding(end = 8.dp))
+                    }
+                    Text(
+                        when { s == null -> "—"; s.hidden -> "hidden"; else -> String.format(Locale.US, "%,d", s.n) },
+                        fontWeight = FontWeight.Bold, fontSize = 18.sp
+                    )
+                }
+            }
+            error?.let { Text(it, color = Ink, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp, end = 10.dp)) }
+        }
+    }
+}
+
+private fun pinWidget(ctx: android.content.Context) {
+    val mgr = ctx.getSystemService(AppWidgetManager::class.java)
+    if (mgr.isRequestPinAppWidgetSupported) {
+        mgr.requestPinAppWidget(ComponentName(ctx, SubsWidget::class.java), null, null)
+    } else {
+        Toast.makeText(ctx, "Long-press your home screen → Widgets → Slot", Toast.LENGTH_LONG).show()
+    }
+}
+
+@Composable
+private fun ApiKeyCard() {
+    var key by remember { mutableStateOf(Store.apiKey) }
+    var open by remember { mutableStateOf(Store.apiKey.isBlank() && Store.channels.any { it.handle.isNotBlank() }) }
+    Card(colors = CardDefaults.cardColors(CardBg), shape = RoundedCornerShape(16.dp), modifier = Modifier.padding(top = 8.dp)) {
+        Column(Modifier.padding(14.dp).fillMaxWidth()) {
+            Row(Modifier.clickable { open = !open }, verticalAlignment = Alignment.CenterVertically) {
+                Text("YouTube API key", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                Text(if (Store.apiKey.isBlank()) "not set" else "saved ✓", color = if (Store.apiKey.isBlank()) Ink else Good, fontSize = 13.sp)
+            }
+            if (open) {
+                Text(
+                    "Needed for subscriber counts. Google Cloud Console → enable \"YouTube Data API v3\" → Credentials → API key. Free.",
+                    color = Muted, fontSize = 12.sp, modifier = Modifier.padding(vertical = 6.dp)
+                )
+                OutlinedTextField(key, { key = it }, singleLine = true, placeholder = { Text("AIza…") }, modifier = Modifier.fillMaxWidth())
+                TextButton({ Store.apiKey = key; open = false }, enabled = key.isNotBlank()) { Text("Save key") }
+            }
+        }
+    }
 }
 
 // ───────────────────────── bits ─────────────────────────
