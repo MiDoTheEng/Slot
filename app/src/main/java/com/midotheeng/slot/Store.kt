@@ -2,6 +2,9 @@ package com.midotheeng.slot
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
@@ -36,9 +39,10 @@ val Palette = listOf(
 object Store {
     private lateinit var prefs: SharedPreferences
 
-    var channels: List<Channel> = emptyList(); private set
-    var slots: List<Slot> = emptyList(); private set
-    private var done: Set<String> = emptySet()
+    // Compose state, so every screen redraws the moment something is added, renamed or ticked.
+    var channels by mutableStateOf<List<Channel>>(emptyList()); private set
+    var slots by mutableStateOf<List<Slot>>(emptyList()); private set
+    private var done by mutableStateOf<Set<String>>(emptySet())
 
     /** Bumped on every change so the UI redraws. */
     val version = MutableStateFlow(0)
