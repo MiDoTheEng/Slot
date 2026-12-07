@@ -8,6 +8,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -31,6 +32,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -112,6 +114,7 @@ private fun App() {
 
 // ───────────────────────── Week ─────────────────────────
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun WeekScreen(v: Int, onSetup: () -> Unit) {
     val today = LocalDate.now()
@@ -121,108 +124,105 @@ private fun WeekScreen(v: Int, onSetup: () -> Unit) {
     val weekOcc = week.flatMap { Store.occurrencesOn(it) }
     val doneCount = weekOcc.count { Store.isDone(it) }
     val now = LocalDateTime.now()
+    val list = Store.occurrencesOn(selected)
 
-    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        Spacer(Modifier.height(12.dp))
-        Text("Slot", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Ink)
-        Spacer(Modifier.height(10.dp))
-
-        SubsCard()
+    // One scrolling list for the whole screen, so the day's Shorts get the full height
+    // instead of the leftover space under the cards.
+    LazyColumn(
+        Modifier.fillMaxSize().padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        contentPadding = PaddingValues(top = 12.dp, bottom = 16.dp)
+    ) {
+        item { Text("Slot", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Ink) }
+        item { SubsCard() }
 
         if (Store.slots.isEmpty()) {
-            Empty("No posting times yet", "Add your channels and their times first.", "Set up channels", onSetup)
-            return@Column
+            item { Empty("No posting times yet", "Add your channels and their times first.", "Set up channels", onSetup) }
+            return@LazyColumn
         }
 
-        // This week's progress
-        Card(colors = CardDefaults.cardColors(CardBg), shape = RoundedCornerShape(16.dp)) {
-            Column(Modifier.padding(16.dp).fillMaxWidth()) {
-                Row(verticalAlignment = Alignment.Bottom) {
-                    Text("$doneCount", fontSize = 30.sp, fontWeight = FontWeight.Bold, color = Ink)
-                    Text(" / ${weekOcc.size} posted this week", color = Muted, modifier = Modifier.padding(bottom = 5.dp))
-                }
-                Spacer(Modifier.height(8.dp))
-                LinearProgressIndicator(
-                    progress = { if (weekOcc.isEmpty()) 0f else doneCount / weekOcc.size.toFloat() },
-                    modifier = Modifier.fillMaxWidth().height(8.dp).clip(CircleShape),
-                    color = Ink, trackColor = Track, drawStopIndicator = {},
-                )
-                Spacer(Modifier.height(10.dp))
-                // Per-channel tally
-                Store.channels.forEach { c ->
-                    val mine = weekOcc.filter { it.channel.id == c.id }
-                    if (mine.isNotEmpty()) Row(Modifier.padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Dot(c.color)
-                        Text(c.name, Modifier.padding(start = 8.dp).weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("${mine.count { Store.isDone(it) }} / ${mine.size}", color = Muted)
+        // This week's progress — one compact line.
+        item {
+            Card(colors = CardDefaults.cardColors(CardBg), shape = RoundedCornerShape(16.dp)) {
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp).fillMaxWidth()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("$doneCount / ${weekOcc.size}", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Ink)
+                        Text("  posted this week", color = Muted, fontSize = 13.sp)
                     }
-                }
-            }
-        }
-
-        Spacer(Modifier.height(14.dp))
-        // Day strip
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            week.forEach { d ->
-                val occ = Store.occurrencesOn(d)
-                val allDone = occ.isNotEmpty() && occ.all { Store.isDone(it) }
-                val sel = d == selected
-                Column(
-                    Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
-                        .background(if (sel) Ink else CardBg)
-                        .then(if (d == today && !sel) Modifier.border(1.5.dp, Ink, RoundedCornerShape(12.dp)) else Modifier)
-                        .clickable { day = d.toString() }.padding(vertical = 8.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text(d.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.US).take(3), fontSize = 12.sp, color = if (sel) Color.White else Muted)
-                    Text("${d.dayOfMonth}", fontWeight = FontWeight.Bold, color = if (sel) Color.White else Color.Black)
-                    Text(
-                        if (occ.isEmpty()) "–" else if (allDone) "✓" else "${occ.count { Store.isDone(it) }}/${occ.size}",
-                        fontSize = 11.sp,
-                        color = if (sel) Color.White else if (allDone) Good else Muted
+                    Spacer(Modifier.height(6.dp))
+                    LinearProgressIndicator(
+                        progress = { if (weekOcc.isEmpty()) 0f else doneCount / weekOcc.size.toFloat() },
+                        modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
+                        color = Ink, trackColor = Track, drawStopIndicator = {},
                     )
                 }
             }
         }
 
-        Spacer(Modifier.height(12.dp))
-        val list = Store.occurrencesOn(selected)
-        if (list.isEmpty()) {
-            Text("Nothing to post on this day.", color = Muted, modifier = Modifier.padding(top = 20.dp).align(Alignment.CenterHorizontally))
-        }
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 16.dp)) {
-            items(list, key = { it.key }) { o ->
-                var isDone by remember(v, o.key) { mutableStateOf(Store.isDone(o)) }
-                val missed = !isDone && o.at.isBefore(now)
-                Card(
-                    colors = CardDefaults.cardColors(CardBg), shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth().clickable {
-                        isDone = !isDone; Store.setDone(o.slot.id, o.date, isDone)
-                    }
-                ) {
-                    Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.width(5.dp).height(38.dp).clip(CircleShape).background(Color(o.channel.color)))
-                        Column(Modifier.padding(start = 12.dp).weight(1f)) {
-                            Text(
-                                o.channel.name, fontWeight = FontWeight.SemiBold, fontSize = 16.sp,
-                                textDecoration = if (isDone) TextDecoration.LineThrough else null,
-                                color = if (isDone) Muted else Color.Black
-                            )
-                            Text(
-                                o.slot.time.format(timeFmt) + when {
-                                    isDone -> " · done"
-                                    missed -> " · not posted yet"
-                                    else -> ""
-                                },
-                                color = if (missed) Ink else Muted, fontSize = 13.sp
-                            )
-                        }
-                        Checkbox(
-                            checked = isDone,
-                            onCheckedChange = { isDone = it; Store.setDone(o.slot.id, o.date, it) },
-                            colors = CheckboxDefaults.colors(checkedColor = Good)
+        // Day strip stays pinned at the top while you scroll the list.
+        stickyHeader {
+            Row(
+                Modifier.fillMaxWidth().background(Paper).padding(vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                week.forEach { d ->
+                    val occ = Store.occurrencesOn(d)
+                    val allDone = occ.isNotEmpty() && occ.all { Store.isDone(it) }
+                    val sel = d == selected
+                    Column(
+                        Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
+                            .background(if (sel) Ink else CardBg)
+                            .then(if (d == today && !sel) Modifier.border(1.5.dp, Ink, RoundedCornerShape(12.dp)) else Modifier)
+                            .clickable { day = d.toString() }.padding(vertical = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(d.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.US).take(3), fontSize = 12.sp, color = if (sel) Color.White else Muted)
+                        Text("${d.dayOfMonth}", fontWeight = FontWeight.Bold, color = if (sel) Color.White else Color.Black)
+                        Text(
+                            if (occ.isEmpty()) "–" else if (allDone) "✓" else "${occ.count { Store.isDone(it) }}/${occ.size}",
+                            fontSize = 11.sp,
+                            color = if (sel) Color.White else if (allDone) Good else Muted
                         )
                     }
+                }
+            }
+        }
+
+        if (list.isEmpty()) item {
+            Text("Nothing to post on this day.", color = Muted, modifier = Modifier.fillMaxWidth().padding(top = 20.dp),
+                textAlign = TextAlign.Center)
+        }
+        items(list, key = { it.key }) { o ->
+            var isDone by remember(v, o.key) { mutableStateOf(Store.isDone(o)) }
+            val missed = !isDone && o.at.isBefore(now)
+            Card(
+                colors = CardDefaults.cardColors(CardBg), shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth().clickable {
+                    isDone = !isDone; Store.setDone(o.slot.id, o.date, isDone)
+                }
+            ) {
+                Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.width(5.dp).height(38.dp).clip(CircleShape).background(Color(o.channel.color)))
+                    Column(Modifier.padding(start = 12.dp).weight(1f)) {
+                        Text(
+                            o.channel.name, fontWeight = FontWeight.SemiBold, fontSize = 16.sp,
+                            textDecoration = if (isDone) TextDecoration.LineThrough else null,
+                            color = if (isDone) Muted else Color.Black
+                        )
+                        Text(
+                            o.slot.time.format(timeFmt) + when {
+                                isDone -> " · done"
+                                missed -> " · not posted yet"
+                                else -> ""
+                            },
+                            color = if (missed) Ink else Muted, fontSize = 13.sp
+                        )
+                    }
+                    Checkbox(
+                        checked = isDone,
+                        onCheckedChange = { isDone = it; Store.setDone(o.slot.id, o.date, it) },
+                        colors = CheckboxDefaults.colors(checkedColor = Good)
+                    )
                 }
             }
         }
@@ -423,7 +423,7 @@ private fun SubsCard() {
         if (System.currentTimeMillis() - oldest > 30 * 60_000) refresh()
     }
 
-    Card(colors = CardDefaults.cardColors(CardBg), shape = RoundedCornerShape(16.dp), modifier = Modifier.padding(bottom = 12.dp)) {
+    Card(colors = CardDefaults.cardColors(CardBg), shape = RoundedCornerShape(16.dp)) {
         Column(Modifier.padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 12.dp).fillMaxWidth()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Subscribers", color = Muted, modifier = Modifier.weight(1f))
